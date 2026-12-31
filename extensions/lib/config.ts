@@ -14,6 +14,7 @@ export interface Preferences {
   warnOnLargePrompts: boolean;
   maxAssistantProseChars: number;
   lookupModel: string;
+  lookupFallbackModel: string;
   lookupTurns: number;
   lookupMaxCalls: number;
   mainAgentLookup: boolean;
@@ -25,6 +26,7 @@ export const DEFAULT_PREFERENCES: Readonly<Preferences> = {
   warnOnLargePrompts: true,
   maxAssistantProseChars: 8000,
   lookupModel: "",
+  lookupFallbackModel: "",
   lookupTurns: 25,
   lookupMaxCalls: 3,
   mainAgentLookup: false,
@@ -39,7 +41,7 @@ export const MAIN_MODE_ENTRY = "transparent-compact:main-agent-lookup";
 // session entries are intentionally ignored. TODO(1.x.x): remove this note and
 // the associated autoFilter compatibility fixtures; do not restore the option.
 export const PREFERENCE_KEYS: PreferenceKey[] = ["capMode", "capBudget", "maxUserPromptChars", "warnOnLargePrompts", "maxAssistantProseChars",
-  "lookupModel", "lookupTurns", "lookupMaxCalls", "mainAgentLookup"];
+  "lookupModel", "lookupFallbackModel", "lookupTurns", "lookupMaxCalls", "mainAgentLookup"];
 
 export function validCapBudget(value: unknown): value is CapBudget {
   if (!value || typeof value !== "object") return false;
@@ -81,7 +83,8 @@ export function validPreference(key: PreferenceKey, value: unknown): boolean {
     case "maxAssistantProseChars": return integer(value, 0) !== undefined;
     case "warnOnLargePrompts":
     case "mainAgentLookup": return typeof value === "boolean";
-    case "lookupModel": return typeof value === "string" && (!value.trim() || /^[^/\s]+\/\S+$/.test(value.trim()));
+    case "lookupModel":
+    case "lookupFallbackModel": return typeof value === "string" && (!value.trim() || /^[^/\s]+\/\S+$/.test(value.trim()));
     case "lookupTurns": return integer(value, 1) !== undefined;
     case "lookupMaxCalls": return integer(value, 0) !== undefined;
   }
@@ -138,6 +141,7 @@ export function resolveConfig(settings: unknown, env: Record<string, string | un
     lookupTurns: integer(envNumber("MECH_COMPACT_LOOKUP_TURNS"), 1) ?? integer(config.lookupTurns, 1) ?? DEFAULT_PREFERENCES.lookupTurns,
     lookupMaxCalls: integer(envNumber("MECH_COMPACT_LOOKUP_MAX_CALLS"), 0) ?? integer(config.lookupMaxCalls, 0) ?? DEFAULT_PREFERENCES.lookupMaxCalls,
     lookupModel: nonempty(env.MECH_COMPACT_LOOKUP_MODEL) ?? nonempty(config.lookupModel),
+    lookupFallbackModel: nonempty(env.MECH_COMPACT_LOOKUP_FALLBACK_MODEL) ?? nonempty(config.lookupFallbackModel),
     mainAgentLookup: direct === "1" ? true : direct === "0" ? false
       : typeof config.mainAgentLookup === "boolean" ? config.mainAgentLookup : DEFAULT_PREFERENCES.mainAgentLookup,
   };
@@ -152,7 +156,9 @@ export function preferenceState(settings: unknown, entries: readonly SessionEntr
     maxUserPromptChars: integer(file.maxUserPromptChars, 0) ?? DEFAULT_PREFERENCES.maxUserPromptChars,
     warnOnLargePrompts: typeof file.warnOnLargePrompts === "boolean" ? file.warnOnLargePrompts : DEFAULT_PREFERENCES.warnOnLargePrompts,
     maxAssistantProseChars: integer(file.maxAssistantProseChars, 0) ?? DEFAULT_PREFERENCES.maxAssistantProseChars,
-    lookupModel: cfg.lookupModel ?? DEFAULT_PREFERENCES.lookupModel, lookupTurns: cfg.lookupTurns, lookupMaxCalls: cfg.lookupMaxCalls,
+    lookupModel: cfg.lookupModel ?? DEFAULT_PREFERENCES.lookupModel,
+    lookupFallbackModel: cfg.lookupFallbackModel ?? DEFAULT_PREFERENCES.lookupFallbackModel,
+    lookupTurns: cfg.lookupTurns, lookupMaxCalls: cfg.lookupMaxCalls,
     mainAgentLookup: cfg.mainAgentLookup,
   };
   const overrides: Partial<Preferences> = {};

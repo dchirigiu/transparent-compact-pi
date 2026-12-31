@@ -12,6 +12,7 @@
  *   MECH_COMPACT_MAX_SUMMARY_CHARS    initial character budget override (takes precedence over percent)
  *   MECH_COMPACT_MAX_SUMMARY_PERCENT  percentage override for the automatic cap (>0, <=100)
  *   MECH_COMPACT_LOOKUP_MODEL         "provider/modelId" for the lookup subagent
+ *   MECH_COMPACT_LOOKUP_FALLBACK_MODEL "provider/modelId" retried once after a lookup failure
  *   MECH_COMPACT_LOOKUP_TURNS         max substantive search turns (default 25).
  *                                    Valid continuation-only turns are exempt;
  *                                    total search-phase calls capped at 3x this,
@@ -39,6 +40,7 @@ import { recoveryText, startMainAgentLookup } from "./lib/main-agent-lookup.js";
 import { capBudgetChars, capBudgetText, CHARS_PER_TOKEN, estimatedChars, estimatedTextTokens, legacySummarySelected, sessionPreferences, SETTINGS_ENTRY } from "./lib/config.js";
 import type { CapBudget, CapMode } from "./lib/config.js";
 import { pickLargePrompt, registerSettingsMenu } from "./lib/settings-menu.js";
+import { LookupSubagentError, resolveLookupModels, runLookupWithFallback } from "./lib/lookup-fallback.js";
 import { displayedCustomText, expandTargets, expansionDigest, formatExpansionResult, pairedToolResults } from "./lib/context-expansion.js";
 import type { ExpansionAnchor, ExpansionQuery, ExpansionResult, ExpansionTarget } from "./lib/context-expansion.js";
 import { ToolRenderer, TOOL_DISPLAY_EXPLANATION } from "./lib/tool-stubs/renderer.mjs";
@@ -1451,7 +1453,7 @@ async function runLookupSubagent(opts: {
     }
     const resp = await complete(tools);
     if (resp.stopReason === "aborted") return "(lookup subagent aborted)";
-    if (resp.stopReason === "error") return `(lookup subagent error: ${resp.errorMessage ?? "unknown"})`;
+    if (resp.stopReason === "error") throw new LookupSubagentError(resp.errorMessage ?? "unknown");
 
     const toolCalls = resp.content.filter((b) => b.type === "toolCall");
     const text = contentText(resp.content);
@@ -2127,14 +2129,14 @@ export default function (pi: ExtensionAPI) {
           details: undefined,
         };
       }
-      let model: Model | undefined;
-      if (cfg.lookupModel) {
-        const slash = cfg.lookupModel.indexOf("/");
-        if (slash > 0) model = ctx.modelRegistry.find(cfg.lookupModel.slice(0, slash), cfg.lookupModel.slice(slash + 1));
-      }
-      model = model ?? ctx.model;
-      if (!model) {
-        return { content: [{ type: "text", text: "context_lookup needs a model (session model, transparentCompact.lookupModel, or MECH_COMPACT_LOOKUP_MODEL)." }], details: undefined };
+      const candidates = resolveLookupModels({
+        lookupModel: cfg.lookupModel,
+        lookupFallbackModel: cfg.lookupFallbackModel,
+        sessionModel: ctx.model,
+        find: (provider, id) => ctx.modelRegistry.find(provider, id),
+      });
+      if (!candidates.length) {
+        return { content: [{ type: "text", text: "context_lookup needs a model (session model, transparentCompact.lookupModel, transparentCompact.lookupFallbackModel, or MECH_COMPACT_LOOKUP_MODEL)." }], details: undefined };
       }
 
       try {
@@ -2142,11 +2144,24 @@ export default function (pi: ExtensionAPI) {
         const transcript = sessionTranscript(ctx);
         if (transcript.index.length === 0)
           return { content: [{ type: "text", text: "No entries found on the session branch." }], details: undefined };
-        const answer = await runLookupSubagent({
-          question: params.question, transcripts: [transcript], model, registry: ctx.modelRegistry,
-          thinkingLevel: ctx.thinkingLevel ?? pi.getThinkingLevel(), lookupTurns: cfg.lookupTurns, signal,
+        const thinkingLevel = ctx.thinkingLevel ?? pi.getThinkingLevel();
+        const outcome = await runLookupWithFallback({
+          candidates,
+          signal,
+          attempt: (model) => runLookupSubagent({
+            question: params.question, transcripts: [transcript], model, registry: ctx.modelRegistry,
+            thinkingLevel, lookupTurns: cfg.lookupTurns, signal,
+          }),
         });
-        return { content: [{ type: "text", text: answer }], details: undefined };
+        if (outcome.ok) return { content: [{ type: "text", text: outcome.answer }], details: undefined };
+        if (outcome.aborted) return { content: [{ type: "text", text: "(lookup subagent aborted)" }], details: undefined };
+        if (outcome.failures.length > 1) {
+          const tried = outcome.failures.map((failure) => `${failure.model.provider}/${failure.model.id}: ${failure.message}`).join("; ");
+          return { content: [{ type: "text", text: `context_lookup failed after trying ${tried}` }], details: undefined };
+        }
+        const failure = outcome.failures[0];
+        const text = failure?.subagentError ? `(lookup subagent error: ${failure.message})` : `context_lookup failed: ${failure?.message ?? "unknown error"}`;
+        return { content: [{ type: "text", text }], details: undefined };
       } catch (err) {
         return { content: [{ type: "text", text: `context_lookup failed: ${errMsg(err)}` }], details: undefined };
       }

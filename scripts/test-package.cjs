@@ -88,7 +88,7 @@ async function main() {
           .map(file => `extensions/lib/tool-stubs/parser/${file}`),
         'extensions/lib/turn-browser.ts', 'extensions/lib/turn-context.ts', 'extensions/lib/turn-filter.ts', 'extensions/lib/turn-panels.ts', 'extensions/lib/turn-reader.ts',
         'extensions/lib/read-retention.ts', 'extensions/lib/read-retention-ui.ts',
-        'extensions/lib/main-agent-lookup.ts', 'extensions/lib/main-agent-retrieval.md', 'extensions/lib/settings-menu.ts',
+        'extensions/lib/main-agent-lookup.ts', 'extensions/lib/lookup-fallback.ts', 'extensions/lib/main-agent-retrieval.md', 'extensions/lib/settings-menu.ts',
         'extensions/lib/context-expansion.ts'].sort(), 'package ships the live renderer, parser, source, and licenses');
     assert.deepEqual([...packedPaths].filter(p => /^(?:source|experiments|scripts|stub-overhaul|node_modules)\//.test(p) || p === 'test.cjs'), [],
       'package excludes development harnesses, tests, dependencies, and obsolete source');

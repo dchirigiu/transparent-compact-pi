@@ -18,7 +18,7 @@ const same = (a: unknown, b: unknown) => a === b ||
 const labels: Record<PreferenceKey, string> = {
   capMode: "Cap mode", capBudget: "Cap budget",
   maxUserPromptChars: "User prompt limit", warnOnLargePrompts: "Large prompt warnings", maxAssistantProseChars: "Assistant prose limit",
-  lookupModel: "Lookup model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups", mainAgentLookup: "Recovery mode",
+  lookupModel: "Lookup model", lookupFallbackModel: "Lookup fallback model", lookupTurns: "Lookup search turns", lookupMaxCalls: "Consecutive lookups", mainAgentLookup: "Recovery mode",
 };
 const descriptions: Record<PreferenceKey, string> = {
   capMode: "Warn reports shortening after save; on trims without a notice; off disables the verbatim cap.",
@@ -27,6 +27,7 @@ const descriptions: Record<PreferenceKey, string> = {
   warnOnLargePrompts: "Ask before sending a prompt over the user prompt limit in the terminal UI. Turning warnings off leaves the limit unchanged.",
   maxAssistantProseChars: "Characters to keep per assistant message in verbatim checkpoint prose, excluding tool signatures. 0 disables this limit.",
   lookupModel: "Choose from Pi's scoped models, or use the session model. With no model scope configured, all available models are listed.",
+  lookupFallbackModel: "Model retried once if the lookup model fails. Choose none to return lookup errors without a retry.",
   lookupTurns: "Positive integer: maximum substantive search turns per subagent lookup. Continuation pages have a separate ceiling.",
   lookupMaxCalls: "Non-negative integer: consecutive subagent lookup limit. Zero means unlimited.",
   mainAgentLookup: "Subagent searches in a separate context; direct recovery exposes history tools to the main agent. Direct mode is experimental.",
@@ -35,6 +36,7 @@ export function settingText(key: PreferenceKey, value: Preferences[PreferenceKey
   if (key === "capBudget") return capBudgetText(value as Preferences["capBudget"]);
   if (key === "mainAgentLookup") return value ? "direct (experimental)" : "subagent";
   if (typeof value === "boolean") return value ? "on" : "off";
+  if (key === "lookupFallbackModel") return String(value) || "none";
   return key === "lookupModel" && !value ? "session model" : String(value);
 }
 
@@ -113,11 +115,14 @@ export async function savePreferences(cwd: string, scope: "project" | "global", 
   return filename;
 }
 
-export function lookupModelItems(ctx: Pick<ExtensionContext, "scopedModels" | "modelRegistry" | "model">): SelectItem[] {
+export function lookupModelItems(ctx: Pick<ExtensionContext, "scopedModels" | "modelRegistry" | "model">, key: "lookupModel" | "lookupFallbackModel" = "lookupModel"): SelectItem[] {
   const models = ctx.scopedModels.length ? ctx.scopedModels.map((item) => item.model) : ctx.modelRegistry.getAvailable();
   const seen = new Set<string>();
-  return [{ value: "", label: "Use session model", description: ctx.model
-    ? clean(`Default; follows ${ctx.model.provider}/${ctx.model.id}`) : "Default; follows the session model" },
+  const emptyItem: SelectItem = key === "lookupFallbackModel"
+    ? { value: "", label: "No fallback", description: "Return lookup errors without retrying another model" }
+    : { value: "", label: "Use session model", description: ctx.model
+      ? clean(`Default; follows ${ctx.model.provider}/${ctx.model.id}`) : "Default; follows the session model" };
+  return [emptyItem,
     ...[...models].sort((a, b) => a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id)).flatMap((model) => {
       const value = `${model.provider}/${model.id}`;
       if (seen.has(value)) return [];
@@ -177,7 +182,8 @@ export async function pickSettings(ctx: ExtensionContext, state: ReturnType<type
       notice = "";
     };
     const closeEditor = () => { editing = undefined; input = undefined; modelList = undefined; notice = ""; };
-    const buildModelList = (selectedValue: string | undefined) => {
+    const isModelKey = (key: PreferenceKey | undefined): key is "lookupModel" | "lookupFallbackModel" => key === "lookupModel" || key === "lookupFallbackModel";
+    const buildModelList = (selectedValue: string | undefined, key: "lookupModel" | "lookupFallbackModel") => {
       const query = input!.getValue();
       modelMatches = query ? fuzzyFilter(modelItems, query, (item) => `${item.value} ${item.label} ${item.description ?? ""}`) : modelItems;
       modelList = new SelectList(modelMatches, modelRows, {
@@ -188,19 +194,19 @@ export async function pickSettings(ctx: ExtensionContext, state: ReturnType<type
         noMatch: () => theme.fg("muted", "No matching models"),
       });
       modelList.setSelectedIndex(Math.max(0, modelMatches.findIndex((item) => item.value === selectedValue)));
-      modelList.onSelect = (item) => { edit("lookupModel", item.value); closeEditor(); };
+      modelList.onSelect = (item) => { edit(key, item.value); closeEditor(); };
       modelList.onCancel = closeEditor;
     };
     const beginEdit = () => {
       const key = PREFERENCE_KEYS[cursor], current = value(key);
       if (key === "capMode") { const modes = ["warn", "on", "off"] as const; edit(key, modes[(modes.indexOf(current as any) + 1) % modes.length]); }
       else if (typeof current === "boolean") edit(key, !current);
-      else if (key === "lookupModel") {
-        modelItems = lookupModelItems(ctx);
+      else if (isModelKey(key)) {
+        modelItems = lookupModelItems(ctx, key);
         editing = key; input = new Input({ prompt: "Search: " }); input.focused = focused;
         input.onEscape = closeEditor;
         modelRows = Math.max(1, tui.terminal.rows - 9);
-        buildModelList(String(current));
+        buildModelList(String(current), key);
       } else {
         editing = key; input = new Input(); input.focused = focused;
         input.setValue(clean(settingText(key, current)));
@@ -228,16 +234,16 @@ export async function pickSettings(ctx: ExtensionContext, state: ReturnType<type
       const out = [rule(theme.fg("accent", theme.bold(`Compaction settings · ${review ? "2/2 Review" : "1/2 Edit"}`)))];
       const room = rows >= 16;
       if (room) out.push(line(theme.fg("muted", "Changes stay in this draft until you confirm. d restores the built-in default.")));
-      const footer = editing === "lookupModel" ? "↑/↓ Select · Type Search · Enter Choose · Esc Back" : editing ? "Enter Accept · Esc Back"
+      const footer = isModelKey(editing) ? "↑/↓ Select · Type Search · Enter Choose · Esc Back" : editing ? "Enter Accept · Esc Back"
         : review ? "↑/↓ Scope · Enter Confirm · Esc Back" : "↑/↓ Move · Space/e Edit · d Reset · Enter Review · Esc Cancel";
       const footerLines = wrapTextWithAnsi(footer, inner);
       let content: string[];
-      if (editing === "lookupModel") {
-        out.push(line(theme.fg("accent", ctx.scopedModels.length ? "Lookup model · scoped models" : "Lookup model · available models")));
+      if (isModelKey(editing)) {
+        out.push(line(theme.fg("accent", `${labels[editing]} · ${ctx.scopedModels.length ? "scoped" : "available"} models`)));
         if (room) out.push(line(theme.fg("muted", "Search by model, provider or name. Choosing a model only changes this draft.")));
         out.push(...input!.render(inner).map((part) => line(part)));
         const height = Math.max(1, rows - out.length - footerLines.length - 3);
-        if (height !== modelRows) { modelRows = height; buildModelList(modelList?.getSelectedItem()?.value); }
+        if (height !== modelRows) { modelRows = height; buildModelList(modelList?.getSelectedItem()?.value, editing); }
         content = modelList!.render(Math.max(8, inner)).map((part) => line(part));
       } else if (editing) {
         out.push(line(theme.fg("accent", labels[editing])));
@@ -280,14 +286,14 @@ export async function pickSettings(ctx: ExtensionContext, state: ReturnType<type
       invalidate() { input?.invalidate(); modelList?.invalidate(); },
       handleInput(data: string) {
         if (finished) return;
-        if (editing === "lookupModel") {
+        if (isModelKey(editing)) {
           const before = input!.getValue();
           if ((["tui.select.up", "tui.select.down", "tui.select.confirm", "tui.select.cancel"] as const).some((action) => kb.matches(data, action))) modelList!.handleInput(data);
           else if (matchesKey(data, Key.pageUp) || matchesKey(data, Key.pageDown)) {
             const index = modelMatches.findIndex((item) => item.value === modelList!.getSelectedItem()?.value);
             modelList!.setSelectedIndex(index + (matchesKey(data, Key.pageUp) ? -modelRows : modelRows));
           } else input!.handleInput(data);
-          if (editing === "lookupModel" && input!.getValue() !== before) buildModelList(undefined);
+          if (isModelKey(editing) && input!.getValue() !== before) buildModelList(undefined, editing);
         } else if (editing) input!.handleInput(data);
         else if (kb.matches(data, "tui.select.cancel")) { if (review) { review = false; notice = ""; } else finish(); }
         else if (review) {

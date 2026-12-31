@@ -41,7 +41,7 @@ following tests are in the source checkout, not the published package.
 | [Read selection and placement](#explicit-read-retention) | [`read-retention.ts`](../extensions/lib/read-retention.ts), `buildMechanicalSummary` | `scripts/read-retention-tests.cjs`, `scripts/file-evidence-tests.cjs` |
 | [Cap and estimates](#how-cap-trimming-works) | `resolveCapLimit`, [`checkpoint-cap.ts`](../extensions/lib/checkpoint-cap.ts), `estimateCheckpoint`, `checkContextBudget` | `scripts/progressive-cap-tests.cjs`, `scripts/cap-policy-tests.cjs`, `scripts/checkpoint-save-tests.cjs`, `scripts/context-readout-tests.cjs` |
 | [Request and reminder](#instruction-envelope-and-persistent-re-orientation) | `context_with_system`, `projectCheckpoint`, `projectReorientation`, `frameCheckpoint` | `scripts/reorientation-tests.cjs`, `scripts/turn-fidelity-tests.cjs` |
-| [Recovery](#session-backed-lookup) | `sessionEntries`, `branchToTranscript`, [`context-expansion.ts`](../extensions/lib/context-expansion.ts), `runLookupSubagent`, [`main-agent-lookup.ts`](../extensions/lib/main-agent-lookup.ts) | `scripts/context-expansion-tests.cjs`, `scripts/runtime-lookup-tests.cjs`, `scripts/lookup-budget-tests.cjs`, `scripts/lookup-paging-tests.cjs`, `scripts/main-agent-lookup-tests.cjs` |
+| [Recovery](#session-backed-lookup) | `sessionEntries`, `branchToTranscript`, [`context-expansion.ts`](../extensions/lib/context-expansion.ts), `runLookupSubagent`, [`lookup-fallback.ts`](../extensions/lib/lookup-fallback.ts), [`main-agent-lookup.ts`](../extensions/lib/main-agent-lookup.ts) | `scripts/context-expansion-tests.cjs`, `scripts/runtime-lookup-tests.cjs`, `scripts/lookup-budget-tests.cjs`, `scripts/lookup-paging-tests.cjs`, `scripts/main-agent-lookup-tests.cjs` |
 | [Settings](#commands-and-settings) | [`config.ts`](../extensions/lib/config.ts), [`settings-menu.ts`](../extensions/lib/settings-menu.ts) | `scripts/config-tests.cjs`, `scripts/settings-menu-tests.cjs` |
 
 ## Deterministic checkpoint
@@ -618,10 +618,12 @@ results). Relations use raw pending IDs and matching tool names.
 `context_lookup` runs sequentially. The default limit is three consecutive distinct lookup call
 IDs, including earlier pending siblings, until a user message, standalone Bash or non-recovery
 result resets the count. Assistant prose, thinking and `context_expand` results neither consume
-nor reset slots. Zero disables this admission check. An admitted lookup uses the configured model
-or falls back to the session model, and inherits the main agent's thinking level clamped to the
-selected model for both search and write-up. The transcript and searches stay in the subagent's
-context; bounded findings come back to the main agent.
+nor reset slots. Zero disables this admission check. An admitted lookup tries the configured model,
+or the session model when none is configured. If it fails, the configured fallback model is retried
+once; an unresolved configured model falls back to the session model as well, and an unresolved
+fallback leaves the original single-model behavior. Each attempt inherits the main agent's thinking
+level clamped to its selected model for both search and write-up. The transcript and searches stay
+in the subagent's context; bounded findings come back to the main agent.
 
 The default search budget is 25 substantive turns, with a separate ceiling of three times that
 budget on search-phase model calls. A batch is free of the substantive charge only if every call
@@ -663,7 +665,7 @@ participate. The direct-recovery lock is separate.
 | `maxSummaryChars` / `maxSummaryPercent` | Automatic window-based cap | `MAX_SUMMARY_CHARS` / `MAX_SUMMARY_PERCENT` |
 | `maxUserPromptChars` / `maxAssistantProseChars` | 8,000 each; zero disables the respective limit | — |
 | `warnOnLargePrompts` | true; interactive TUI only | — |
-| `lookupModel` | Session model | `LOOKUP_MODEL` |
+| `lookupModel` / `lookupFallbackModel` | Session model / none | `LOOKUP_MODEL` / `LOOKUP_FALLBACK_MODEL` |
 | `lookupTurns` / `lookupMaxCalls` | 25 / 3 | `LOOKUP_TURNS` / `LOOKUP_MAX_CALLS` |
 | `mainAgentLookup` | `false` | `MAIN_AGENT_LOOKUP` (`1` or `0`) |
 

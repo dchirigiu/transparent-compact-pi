@@ -46,13 +46,15 @@ module.exports = async function settingsMenuTests(h) {
   const state = config.preferenceState({}, [], {}), original = JSON.stringify(state);
   assert.equal(settingText("lookupMaxCalls", 0), "0");
   assert.equal(settingText("lookupModel", ""), "session model");
+  assert.equal(settingText("lookupFallbackModel", ""), "none");
   const pickerContext = { model: { provider: "session", id: "current" },
     scopedModels: [{ model: { provider: "provider", id: "model", name: "Lookup test model" } }],
     modelRegistry: { getAvailable: () => assert.fail("scoped lookup selection must not enumerate unscoped models") } };
   const actions = [" ", "down", " ", { value: "12.5%" }, "enter", "down", " ",
     { value: "-1" }, "enter", (screen) => assert(screen.includes("Invalid value")), { value: "0" }, "enter", "down", " ", "down", " ",
-    { value: "16000" }, "enter", "down", " ", { value: "provider/model" }, "enter", "down", " ", { value: "0" }, "enter",
-    (screen) => assert(screen.includes("Invalid value")), { value: "5" }, "enter", "down", " ", { value: "0" }, "enter",
+    { value: "16000" }, "enter", "down", " ", { value: "provider/model" }, "enter", "down", " ", { value: "provider/model" }, "enter",
+    "down", " ", { value: "0" }, "enter", (screen) => assert(screen.includes("Invalid value")), { value: "5" }, "enter",
+    "down", " ", { value: "0" }, "enter",
     "down", " ", "enter", (screen) => assert(screen.includes("2/2 Review") && screen.includes("Apply to this session")), "down", "enter"];
   const chosen = await pickSettings({ ...pickerContext, ui: { custom: interact(actions, ({ component, render, tui }) => {
     const before = component.render(110);
@@ -67,7 +69,8 @@ module.exports = async function settingsMenuTests(h) {
   }) } }, state, false);
   assert.equal(chosen.scope, "project");
   assert.deepEqual(chosen.changes, { capMode: "on", capBudget: { unit: "percent", value: 12.5 },
-    maxUserPromptChars: 0, warnOnLargePrompts: false, maxAssistantProseChars: 16000, lookupModel: "provider/model", lookupTurns: 5, lookupMaxCalls: 0, mainAgentLookup: true });
+    maxUserPromptChars: 0, warnOnLargePrompts: false, maxAssistantProseChars: 16000, lookupModel: "provider/model",
+    lookupFallbackModel: "provider/model", lookupTurns: 5, lookupMaxCalls: 0, mainAgentLookup: true });
   for (const [key, defaultValue] of [["maxUserPromptChars", 8000], ["maxAssistantProseChars", 8000]]) {
     assert.equal(config.preferenceState({ transparentCompact: { [key]: 6000 } }, [], {}).values[key], 6000);
     for (const invalid of [-1, 1.5, "0", Infinity])
@@ -79,10 +82,10 @@ module.exports = async function settingsMenuTests(h) {
   const reset = await pickSettings({ ui: { custom: interact(["d", "enter", "enter"]) } }, state, false);
   assert.deepEqual(reset, { changes: { capMode: "warn" }, scope: "session" });
   const configured = config.preferenceState({ transparentCompact: { capMode: "off", maxSummaryChars: 6000,
-    lookupModel: "file/model", lookupTurns: 7, lookupMaxCalls: 8, mainAgentLookup: true } },
+    lookupModel: "file/model", lookupFallbackModel: "file/fallback", lookupTurns: 7, lookupMaxCalls: 8, mainAgentLookup: true } },
     [{ type: "custom", customType: config.SETTINGS_ENTRY, data: { lookupMaxCalls: 9 } }],
     { MECH_COMPACT_MAX_SUMMARY_CHARS: "9000", MECH_COMPACT_LOOKUP_TURNS: "12", MECH_COMPACT_LOOKUP_MAX_CALLS: "11",
-      MECH_COMPACT_LOOKUP_MODEL: "env/model", MECH_COMPACT_MAIN_AGENT_LOOKUP: "1" });
+      MECH_COMPACT_LOOKUP_MODEL: "env/model", MECH_COMPACT_LOOKUP_FALLBACK_MODEL: "env/fallback", MECH_COMPACT_MAIN_AGENT_LOOKUP: "1" });
   const defaultResets = {};
   for (const [index, key] of config.PREFERENCE_KEYS.entries()) {
     const choice = await pickSettings({ ui: { custom: interact([...Array(index).fill("down"), "d", (screen) => {
@@ -101,6 +104,9 @@ module.exports = async function settingsMenuTests(h) {
   const alpha = { provider: "alpha", id: "one", name: "Alpha Friendly" }, beta = { provider: "beta", id: "two", name: "Beta Friendly" };
   const modelCtx = { ...pickerContext, scopedModels: [{ model: beta }, { model: alpha }, { model: alpha }] };
   assert.deepEqual(lookupModelItems(modelCtx).map((item) => item.value), ["", "alpha/one", "beta/two"]);
+  assert.equal(lookupModelItems(modelCtx)[0].label, "Use session model");
+  assert.deepEqual(lookupModelItems(modelCtx, "lookupFallbackModel").map((item) => item.value), ["", "alpha/one", "beta/two"]);
+  assert.equal(lookupModelItems(modelCtx, "lookupFallbackModel")[0].label, "No fallback");
   const modelPosition = Array(config.PREFERENCE_KEYS.indexOf("lookupModel")).fill("down");
   let pickerControls;
   const scopedChoice = await pickSettings({ ...modelCtx, ui: { custom: interact([...modelPosition, " ", (_screen, component) => {
@@ -138,6 +144,14 @@ module.exports = async function settingsMenuTests(h) {
   const emptyChoice = await pickSettings({ ...modelCtx, scopedModels: [], modelRegistry: { getAvailable: () => [] },
     ui: { custom: interact([...modelPosition, " ", "enter", "enter", "enter"]) } }, pinned, false);
   assert.deepEqual(emptyChoice.changes, { lookupModel: "" }, "following the session remains selectable with an empty catalogue");
+  const fallbackPosition = Array(config.PREFERENCE_KEYS.indexOf("lookupFallbackModel")).fill("down");
+  const fallbackChoice = await pickSettings({ ...modelCtx, ui: { custom: interact([...fallbackPosition, " ", { value: "Alpha Friendly" },
+    "enter", "enter", "enter"]) } }, state, false);
+  assert.deepEqual(fallbackChoice.changes, { lookupFallbackModel: "alpha/one" }, "the fallback picker selects models the same way");
+  const pinnedFallback = structuredClone(state); pinnedFallback.values.lookupFallbackModel = "beta/two";
+  const noFallback = await pickSettings({ ...modelCtx, ui: { custom: interact([...fallbackPosition, " ", { value: "No fallback" },
+    "enter", (screen) => assert(screen.includes("Lookup fallback model: none")), "enter", "enter"]) } }, pinnedFallback, false);
+  assert.deepEqual(noFallback.changes, { lookupFallbackModel: "" }, "clearing the fallback is explicit and selectable");
 
   console.log("== Settings badges: lowest matching default/global/project/environment/session value, including drafts ==");
   const sourceGlobal = { transparentCompact: { lookupMaxCalls: 5, maxSummaryChars: 70000 } };
@@ -304,6 +318,10 @@ module.exports = async function settingsMenuTests(h) {
   assert.equal(JSON.parse(fs.readFileSync(globalFile)).unrelated, true);
   assert.equal(JSON.parse(fs.readFileSync(globalFile)).transparentCompact.custom, "keep");
   assert(!("lookupModel" in JSON.parse(fs.readFileSync(globalFile)).transparentCompact), "the default session-model choice is omitted globally");
+  await savePreferences(cwd, "global", { lookupFallbackModel: "fallback/model" }, agentDir);
+  assert.equal(JSON.parse(fs.readFileSync(globalFile)).transparentCompact.lookupFallbackModel, "fallback/model");
+  await savePreferences(cwd, "global", { lookupFallbackModel: "" }, agentDir);
+  assert(!("lookupFallbackModel" in JSON.parse(fs.readFileSync(globalFile)).transparentCompact), "the default no-fallback choice is omitted globally");
   await savePreferences(cwd, "global", { ...config.DEFAULT_PREFERENCES }, agentDir);
   assert.deepEqual(JSON.parse(fs.readFileSync(globalFile)), { unrelated: true, transparentCompact: { custom: "keep", compactionMethod: "summary" } },
     "saving built-in defaults removes supported overrides but does not rewrite unrelated or retired settings");

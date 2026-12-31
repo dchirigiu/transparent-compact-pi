@@ -131,7 +131,7 @@ Trimming progressively reduces tool stubs before truncating assistant prose and,
 
 ### Lookup and recovery
 
-By default, a subagent searches recorded history using the session model. The **Lookup model** picker offers Pi's scoped models—or all available models if no scope is configured. Search by model ID, provider or name, or choose **Use session model**.
+By default, a subagent searches recorded history using the session model. The **Lookup model** picker offers Pi's scoped models—or all available models if no scope is configured. Search by model ID, provider or name, or choose **Use session model**. **Lookup fallback model** optionally retries a failed lookup once with another model; choose **No fallback** to return lookup errors without a retry.
 
 **Lookup search turns** limits each search. **Consecutive lookups** limits consecutive retrieval attempts; `0` means unlimited.
 
@@ -152,6 +152,7 @@ Pi reads global settings from `~/.pi/agent/settings.json` and project settings f
 | `warnOnLargePrompts` | `true` | **Large prompt warnings**: ask before sending a prompt over the limit in the terminal UI. `false` disables warnings without changing the limit. |
 | `maxAssistantProseChars` | `8000` | **Assistant prose limit**: characters of prose kept per assistant message in the compacted checkpoint. `0` disables this limit. |
 | `lookupModel` | Session model | `provider/modelId`; must support tool calls |
+| `lookupFallbackModel` | None | `provider/modelId` retried once after a lookup failure; must support tool calls |
 | `lookupTurns` | `25` | Maximum substantive search turns per lookup |
 | `lookupMaxCalls` | `3` | Maximum consecutive lookup attempts; `0` means unlimited |
 | `mainAgentLookup` | `false` | `true` enables experimental direct recovery |
@@ -167,6 +168,7 @@ For individual launches or automation:
 | `MECH_COMPACT_MAX_SUMMARY_PERCENT` | `maxSummaryPercent` |
 | `MECH_COMPACT_MAX_SUMMARY_CHARS` | `maxSummaryChars` |
 | `MECH_COMPACT_LOOKUP_MODEL` | `lookupModel` |
+| `MECH_COMPACT_LOOKUP_FALLBACK_MODEL` | `lookupFallbackModel` |
 | `MECH_COMPACT_LOOKUP_TURNS` | `lookupTurns` |
 | `MECH_COMPACT_LOOKUP_MAX_CALLS` | `lookupMaxCalls` |
 | `MECH_COMPACT_MAIN_AGENT_LOOKUP` | `mainAgentLookup`: `1` enables, `0` disables |

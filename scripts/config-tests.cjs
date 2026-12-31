@@ -8,14 +8,14 @@ module.exports = async function configTests(h) {
   const { capBudgetChars, resolveConfig, legacySummarySelected, SETTINGS_ENTRY } = await jiti.import(path.join(__dirname, "../extensions/lib/config.ts"));
   const { SettingsManager } = await jiti.import("@earendil-works/pi-coding-agent");
   const keys = ["MECH_COMPACT_MAX_SUMMARY_PERCENT", "MECH_COMPACT_MAX_SUMMARY_CHARS", "MECH_COMPACT_LOOKUP_MODEL",
-    "MECH_COMPACT_LOOKUP_TURNS", "MECH_COMPACT_LOOKUP_MAX_CALLS", "MECH_COMPACT_MAIN_AGENT_LOOKUP", "MECH_COMPACT_LOOKUP_SESSION_FILE"];
+    "MECH_COMPACT_LOOKUP_FALLBACK_MODEL", "MECH_COMPACT_LOOKUP_TURNS", "MECH_COMPACT_LOOKUP_MAX_CALLS", "MECH_COMPACT_MAIN_AGENT_LOOKUP", "MECH_COMPACT_LOOKUP_SESSION_FILE"];
   const saved = keys.map((key) => process.env[key]);
   keys.forEach((key) => delete process.env[key]);
   const resolve = (config, env = {}) => resolveConfig({ transparentCompact: config }, env);
   try {
-    console.log("== Configuration: defaults, validation, and all six environment overrides ==");
+    console.log("== Configuration: defaults, validation, and all environment overrides ==");
     const defaults = { defaultCapBudget: { unit: "auto" }, lookupTurns: 25, lookupMaxCalls: 3,
-      lookupModel: undefined, mainAgentLookup: false };
+      lookupModel: undefined, lookupFallbackModel: undefined, mainAgentLookup: false };
     assert.deepEqual(resolve({}), defaults);
     const auto = resolve({}).defaultCapBudget;
     for (const [window, tokens] of [[64000, 12800], [128000, 25600], [192000, 43200], [256000, 64000],
@@ -31,9 +31,9 @@ module.exports = async function configTests(h) {
       assert.deepEqual(resolve(invalid), defaults);
     }
     const settings = { maxSummaryPercent: 12.5, lookupTurns: 4, lookupMaxCalls: 0,
-      lookupModel: " provider/model/id ", mainAgentLookup: true };
+      lookupModel: " provider/model/id ", lookupFallbackModel: " fallback/model ", mainAgentLookup: true };
     assert.deepEqual(resolve(settings), { defaultCapBudget: { unit: "percent", value: 12.5 }, lookupTurns: 4,
-      lookupMaxCalls: 0, lookupModel: "provider/model/id", mainAgentLookup: true });
+      lookupMaxCalls: 0, lookupModel: "provider/model/id", lookupFallbackModel: "fallback/model", mainAgentLookup: true });
     assert.deepEqual(resolve({ ...settings, maxSummaryChars: 6000 }).defaultCapBudget, { unit: "chars", value: 6000 });
     assert.equal(resolve({ maxSummaryPercent: 100 }).defaultCapBudget.value, 100);
     assert.equal(resolve({ lookupMaxCalls: 1 }).lookupMaxCalls, 1);
@@ -49,14 +49,16 @@ module.exports = async function configTests(h) {
     }
     for (const invalid of [null, false, true, 42, {}, "", "   "]) {
       assert.equal(resolve({ lookupModel: invalid }).lookupModel, undefined);
+      assert.equal(resolve({ lookupFallbackModel: invalid }).lookupFallbackModel, undefined);
     }
     for (const invalid of [null, "true", 1, {}, []]) {
       assert.equal(resolve({ mainAgentLookup: invalid }).mainAgentLookup, false);
     }
     const overrides = { MECH_COMPACT_MAX_SUMMARY_PERCENT: " 30 ", MECH_COMPACT_LOOKUP_TURNS: "7",
-      MECH_COMPACT_LOOKUP_MAX_CALLS: "2", MECH_COMPACT_LOOKUP_MODEL: " override/model ", MECH_COMPACT_MAIN_AGENT_LOOKUP: "0" };
+      MECH_COMPACT_LOOKUP_MAX_CALLS: "2", MECH_COMPACT_LOOKUP_MODEL: " override/model ",
+      MECH_COMPACT_LOOKUP_FALLBACK_MODEL: " fallback-override/model ", MECH_COMPACT_MAIN_AGENT_LOOKUP: "0" };
     assert.deepEqual(resolve(settings, overrides), { defaultCapBudget: { unit: "percent", value: 30 }, lookupTurns: 7,
-      lookupMaxCalls: 2, lookupModel: "override/model", mainAgentLookup: false });
+      lookupMaxCalls: 2, lookupModel: "override/model", lookupFallbackModel: "fallback-override/model", mainAgentLookup: false });
     assert.deepEqual(resolve({ maxSummaryChars: 6000 }, { ...overrides, MECH_COMPACT_MAX_SUMMARY_CHARS: "9000" }).defaultCapBudget,
       { unit: "chars", value: 9000 });
     assert.deepEqual(resolve({ maxSummaryChars: 6000 }, overrides).defaultCapBudget,
@@ -67,10 +69,12 @@ module.exports = async function configTests(h) {
       const env = Object.fromEntries(keys.map((key) => [key, invalid]));
       // Arbitrary nonempty model identifiers are resolved by Pi at lookup time.
       delete env.MECH_COMPACT_LOOKUP_MODEL;
+      delete env.MECH_COMPACT_LOOKUP_FALLBACK_MODEL;
       assert.deepEqual(resolve(settings, env), resolve(settings), `invalid overrides fall through: ${JSON.stringify(invalid)}`);
     }
     assert.deepEqual(resolve(settings, { MECH_COMPACT_LOOKUP_TURNS: "2oops", MECH_COMPACT_LOOKUP_MAX_CALLS: "1.5",
-      MECH_COMPACT_MAX_SUMMARY_CHARS: "0", MECH_COMPACT_MAX_SUMMARY_PERCENT: "101", MECH_COMPACT_LOOKUP_MODEL: " " }), resolve(settings));
+      MECH_COMPACT_MAX_SUMMARY_CHARS: "0", MECH_COMPACT_MAX_SUMMARY_PERCENT: "101", MECH_COMPACT_LOOKUP_MODEL: " ",
+      MECH_COMPACT_LOOKUP_FALLBACK_MODEL: " " }), resolve(settings));
     assert.deepEqual(resolve({ lookupSessionFile: "/ignored/file.jsonl" }), defaults, "history source stays environment-only");
 
     const oldFile = { transparentCompact: { compactionMethod: "summary" } };
@@ -199,6 +203,65 @@ module.exports = async function configTests(h) {
     delete process.env.MECH_COMPACT_LOOKUP_MODEL;
     modelRun.ref.settings = { transparentCompact: { lookupModel: "malformed" } };
     assert.equal(await invoke(), ctx.model);
+
+    console.log("== Lookup fallback model: retries, failure reporting, cancellation, and resolution ==");
+    const primaryModel = { provider: "fallback", id: "primary/model", reasoning: true };
+    const fallbackModel = { provider: "fallback", id: "backup/model", reasoning: true };
+    const fallbackModels = new Map([["fallback/primary/model", primaryModel], ["fallback/backup/model", fallbackModel]]);
+    const fallbackRun = make({ transparentCompact: { lookupModel: "fallback/primary/model", lookupFallbackModel: "fallback/backup/model" } });
+    let runAttempts = [];
+    const runWith = async (respond, { signal, ...overrides } = {}) => {
+      runAttempts = [];
+      const result = await fallbackRun.ext.tools.context_lookup.execute("fallback-test", { question: "Earlier evidence?" }, signal, undefined, {
+        ...fallbackRun.ctx, ...overrides,
+        modelRegistry: {
+          find: (provider, id) => fallbackModels.get(`${provider}/${id}`),
+          streamSimple: h.lookupStream((selected) => { runAttempts.push(selected); return respond(selected); }),
+        },
+      });
+      return toolText(result);
+    };
+    assert.equal(await runWith(() => assistant([text("Primary answer.")])), "Primary answer.");
+    assert.deepEqual(runAttempts, [primaryModel], "a successful primary lookup does not call the fallback");
+    assert.equal(await runWith((selected) => selected === primaryModel
+      ? { ...assistant([], "error"), errorMessage: "primary outage" }
+      : assistant([text("Fallback answer.")])), "Fallback answer.");
+    assert.deepEqual(runAttempts, [primaryModel, fallbackModel], "provider errors retry the fallback once");
+    assert.equal(await runWith((selected) => {
+      if (selected === primaryModel) throw new Error("network down");
+      return assistant([text("Fallback answer.")]);
+    }), "Fallback answer.");
+    assert.deepEqual(runAttempts, [primaryModel, fallbackModel], "thrown failures retry the fallback once");
+    const bothFailed = await runWith((selected) => ({ ...assistant([], "error"),
+      errorMessage: selected === primaryModel ? "primary outage" : "fallback outage" }));
+    assert(bothFailed.startsWith("context_lookup failed after trying "));
+    assert(bothFailed.includes("fallback/primary/model: primary outage"));
+    assert(bothFailed.includes("fallback/backup/model: fallback outage"));
+    assert.deepEqual(runAttempts, [primaryModel, fallbackModel]);
+    assert.equal(await runWith((selected) => selected === primaryModel ? assistant([], "aborted") : assistant([text("unused")])),
+      "(lookup subagent aborted)");
+    assert.deepEqual(runAttempts, [primaryModel], "an aborted lookup does not try the fallback");
+    const abortController = new AbortController(); abortController.abort();
+    assert.equal(await runWith(() => assistant([text("unused")]), { signal: abortController.signal }), "(lookup subagent aborted)");
+    assert.deepEqual(runAttempts, [], "a pre-aborted lookup makes no model call");
+    const missingPrimary = make({ transparentCompact: { lookupModel: "missing/model", lookupFallbackModel: "fallback/backup/model" } });
+    runAttempts = [];
+    const missingResult = await missingPrimary.ext.tools.context_lookup.execute("fallback-missing", { question: "Earlier evidence?" }, undefined, undefined, {
+      ...missingPrimary.ctx,
+      modelRegistry: { find: (provider, id) => fallbackModels.get(`${provider}/${id}`),
+        streamSimple: h.lookupStream((selected) => { runAttempts.push(selected); return assistant([text("Backup answer.")]); }) },
+    });
+    assert.equal(toolText(missingResult), "Backup answer.");
+    assert.deepEqual(runAttempts, [fallbackModel], "a resolved fallback is used when the primary model is missing");
+    const missingFallback = make({ transparentCompact: { lookupModel: "fallback/primary/model", lookupFallbackModel: "missing/model" } });
+    runAttempts = [];
+    const singleFailure = await missingFallback.ext.tools.context_lookup.execute("fallback-missing-fallback", { question: "Earlier evidence?" }, undefined, undefined, {
+      ...missingFallback.ctx,
+      modelRegistry: { find: (provider, id) => fallbackModels.get(`${provider}/${id}`),
+        streamSimple: h.lookupStream((selected) => { runAttempts.push(selected); return { ...assistant([], "error"), errorMessage: "primary outage" }; }) },
+    });
+    assert.equal(toolText(singleFailure), "(lookup subagent error: primary outage)", "an unresolved fallback keeps the original single-model error format");
+    assert.deepEqual(runAttempts, [primaryModel]);
   } finally {
     keys.forEach((key, i) => { if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i]; });
   }
